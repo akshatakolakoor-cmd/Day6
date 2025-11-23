@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width,initial-scale=1" />
+		<title>Chat — Latest Form</title>
+		<style>
+			:root{--bg:#0b1220;--panel:#071226;--accent:#3dd6d6;--muted:#9fb0c6;--me:#08323f}
+			*{box-sizing:border-box}
+			html,body{height:100%;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial}
+			body{background:linear-gradient(180deg,#071224,#071a2a);display:flex;align-items:center;justify-content:center;padding:20px;color:#e6eef6}
+			.app{width:100%;max-width:980px;background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));border-radius:12px;display:grid;grid-template-columns:1fr 300px;overflow:hidden;min-height:600px;box-shadow:0 10px 40px rgba(2,6,23,0.6)}
+			.main{padding:18px;display:flex;flex-direction:column}
+			header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+			.title{font-weight:700;font-size:18px}
+			.sub{color:var(--muted);font-size:13px}
+			.messages{flex:1;overflow:auto;padding-right:8px}
+			.msg-row{display:flex;gap:12px;align-items:flex-end;margin:8px 0}
+			.avatar{width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;color:#04202a;background:var(--accent)}
+			.bubble{padding:10px 14px;border-radius:12px;background:rgba(255,255,255,0.02);max-width:72%;font-size:14px}
+			.meta{font-size:12px;color:var(--muted);margin-top:6px;display:flex;align-items:center}
+			.me{margin-left:auto;flex-direction:row-reverse}
+			.me .bubble{background:linear-gradient(180deg,var(--me),#0b4756);color:#eaffff}
+			.controls{display:flex;gap:8px;margin-top:12px;align-items:center}
+			input[type=text],textarea{background:transparent;border:1px solid rgba(255,255,255,0.04);color:inherit;padding:10px;border-radius:8px}
+			textarea{flex:1;min-height:48px;resize:none}
+			.sendBtn{background:var(--accent);border:none;color:#04202a;padding:10px 14px;border-radius:8px;font-weight:700;cursor:pointer}
+
+			.side{background:var(--panel);padding:18px;border-left:1px solid rgba(255,255,255,0.02)}
+			.panel h3{margin:0 0 10px 0}
+			.peers{display:flex;flex-direction:column;gap:8px;color:var(--muted)}
+			.peer{display:flex;gap:8px;align-items:center}
+			.peer .avatar{width:32px;height:32px;font-size:13px}
+			.status-dot{width:9px;height:9px;border-radius:50%;margin-left:auto}
+			.status-online{background:#48e5a1}
+			.status-offline{background:#5a6170}
+
+			.note{font-size:12px;color:var(--muted);margin-top:12px}
+			.msg-status{font-size:12px;color:var(--muted);margin-left:8px}
+			@media(max-width:860px){.app{grid-template-columns:1fr;min-height:720px}.side{order:2}}
+		</style>
+	</head>
+	<body>
+		<div class="app" role="application">
+			<div class="main">
+				<header>
+					<div>
+						<div class="title">Chat — Latest Form</div>
+						<div class="sub">Real-time (tabs) • local-only • modern UI</div>
+					</div>
+					<div class="sub">Status: <span id="chanState">init</span></div>
+				</header>
+
+				<div class="messages" id="messages" aria-live="polite"></div>
+
+				<div class="controls">
+					<input id="nameInput" type="text" placeholder="Your name" style="width:170px" />
+					<textarea id="textInput" placeholder="Message (Enter to send, Shift+Enter for newline)"></textarea>
+					<button id="sendBtn" class="sendBtn">Send</button>
+				</div>
+			</div>
+
+			<aside class="side">
+				<div class="panel">
+					<h3>People</h3>
+					<div class="peers" id="peers"></div>
+					<div style="margin-top:12px;display:flex;align-items:center;gap:8px">
+						<input type="checkbox" id="botToggle" checked />
+						<label for="botToggle" style="font-size:13px;color:var(--muted)">Enable AI bot replies</label>
+					</div>
+					<div class="note">Open this file in several tabs to see peers and delivery counts.</div>
+					<div class="note">Messages saved locally under `chat-history` (last 200).</div>
+				</div>
+			</aside>
+		</div>
+
+		<script>
+			// Latest-form chat: avatars, presence, delivery counts, persisted delivery state
+			const channelName = 'realtime-chat-v2';
+			const messagesEl = document.getElementById('messages');
+			const textInput = document.getElementById('textInput');
+			const sendBtn = document.getElementById('sendBtn');
+			const nameInput = document.getElementById('nameInput');
+			const peersEl = document.getElementById('peers');
+			const chanState = document.getElementById('chanState');
+
+			const maxHistory = 200;
+			const heartbeatInterval = 3000; // ms
+			const presenceTimeout = 9000; // ms
+
+			const clientId = Math.random().toString(36).slice(2,9);
+			const startName = localStorage.getItem('chat-name') || ('User-' + clientId.slice(0,4));
+			nameInput.value = startName;
+			nameInput.addEventListener('change', ()=> localStorage.setItem('chat-name', nameInput.value));
+
+			function loadHistory(){
+				try{return JSON.parse(localStorage.getItem('chat-history')||'[]')}catch(e){return []}
+			}
+			function saveHistory(h){localStorage.setItem('chat-history', JSON.stringify(h.slice(-maxHistory)))}
+
+			// peers map: clientId -> {name,lastSeen}
+			const peers = new Map();
+
+			function renderPeers(){
+				peersEl.innerHTML = '';
+				const now = Date.now();
+				const list = Array.from(peers.entries()).sort((a,b)=>b[1].lastSeen-a[1].lastSeen);
+				list.forEach(([id,info])=>{
+					const el = document.createElement('div'); el.className = 'peer';
+					const av = document.createElement('div'); av.className='avatar'; av.textContent = (info.name||'U').slice(0,2).toUpperCase();
+					const nm = document.createElement('div'); nm.textContent = info.name || id;
+					const dot = document.createElement('div'); dot.className = 'status-dot ' + ((now-info.lastSeen) < presenceTimeout ? 'status-online' : 'status-offline');
+					el.appendChild(av); el.appendChild(nm); el.appendChild(dot); peersEl.appendChild(el);
+				});
+			}
+
+			// message store & DOM tracking
+			let history = loadHistory();
+			const sentElements = new Map(); // msgId -> {statusEl, deliveredSet}
+
+			function makeMsgEl(msg){
+				const row = document.createElement('div'); row.className = 'msg-row' + (msg.clientId===clientId? ' me':'');
+				const av = document.createElement('div'); av.className='avatar'; av.textContent = (msg.username||'U').slice(0,2).toUpperCase();
+				const content = document.createElement('div');
+				const bubble = document.createElement('div'); bubble.className='bubble'; bubble.textContent = msg.text;
+				const meta = document.createElement('div'); meta.className='meta';
+				const time = new Date(msg.ts).toLocaleTimeString();
+				meta.textContent = `${msg.username} • ${time}`;
+				const statusSpan = document.createElement('span'); statusSpan.className='msg-status';
+				if(msg.clientId===clientId){
+					statusSpan.textContent = (msg.deliveredTo && msg.deliveredTo.length)? `Delivered to ${msg.deliveredTo.length}` : 'Sending...';
+				}
+				meta.appendChild(statusSpan);
+				content.appendChild(bubble); content.appendChild(meta);
+				row.appendChild(av); row.appendChild(content);
+				messagesEl.appendChild(row);
+				messagesEl.scrollTop = messagesEl.scrollHeight;
+				return statusSpan;
+			}
+
+			// render entire history on load
+			(function(){ history.forEach(m=>{ const s = makeMsgEl(m); if(m.clientId===clientId) sentElements.set(m.id, {statusEl:s, deliveredSet: new Set(m.deliveredTo || [])}); }); })();
+
+			// BroadcastChannel + storage fallback
+			let bc = null; const hasBC = ('BroadcastChannel' in window);
+			if(hasBC){ try{ bc = new BroadcastChannel(channelName); bc.onmessage = onMessage; chanState.textContent='BroadcastChannel'; }catch(e){chanState.textContent='bc-error'} } else chanState.textContent='localStorage-fallback';
+
+			// handle storage fallback
+			window.addEventListener('storage', (ev)=>{ if(ev.key===channelName && ev.newValue){ try{ onMessage({data:JSON.parse(ev.newValue), isStorage:true }); }catch(e){} } });
+
+			function broadcast(obj){ if(bc){ try{ bc.postMessage(obj); }catch(e){} } try{ localStorage.setItem(channelName, JSON.stringify(obj)); localStorage.removeItem(channelName);}catch(e){} }
+
+			// heartbeat presence
+			function sendHeartbeat(){ const p={type:'presence', clientId, name:nameInput.value, ts:Date.now()}; broadcast(p); }
+			setInterval(sendHeartbeat, heartbeatInterval); sendHeartbeat();
+
+			function onMessage(ev){ const data = ev.data; if(!data || !data.type) return;
+				if(data.type==='presence'){
+					peers.set(data.clientId, {name:data.name, lastSeen:data.ts}); renderPeers();
+				} else if(data.type==='message'){
+					// store and render
+					history.push(data); if(history.length>maxHistory) history.shift(); saveHistory(history);
+					makeMsgEl(data);
+					// send ack back
+					if(data.clientId !== clientId){ const ack = {type:'ack', msgId:data.id, from:clientId, to:data.clientId, ts:Date.now()}; broadcast(ack); }
+					// Bot auto-reply (simple local AI-like responses)
+					try{
+						// only create a bot reply here if the incoming message did NOT mark a handler
+						// this avoids multiple tabs all replying. The sender will mark messages it will handle.
+						if(botEnabled && !data.botHandledBy && data.clientId !== clientId && data.clientId !== 'bot'){
+							const reply = botReplyFor(data.text || '');
+							if(reply){
+								const delay = 600 + Math.floor(Math.random()*800);
+								setTimeout(()=>{
+									const botMsg = { type:'message', id:Math.random().toString(36).slice(2,9), clientId:'bot', username:'AI Bot', text:reply, ts:Date.now(), deliveredTo:[] };
+									history.push(botMsg); if(history.length>maxHistory) history.shift(); saveHistory(history);
+									broadcast(botMsg);
+								}, delay);
+							}
+						}
+					}catch(e){/*ignore bot errors*/}
+				} else if(data.type==='ack'){
+					if(data.to === clientId){ const entry = sentElements.get(data.msgId); if(entry){ entry.deliveredSet.add(data.from); entry.statusEl.textContent = `Delivered to ${entry.deliveredSet.size}`; // persist
+							// update history entry
+							const idx = history.findIndex(m=>m.id===data.msgId);
+							if(idx>-1){ history[idx].deliveredTo = Array.from(entry.deliveredSet); saveHistory(history); }
+						}
+					}
+				}
+			}
+
+			// Bot reply patterns
+			const botToggleEl = document.getElementById('botToggle');
+			let botEnabled = (localStorage.getItem('bot-enabled') || '1') === '1';
+			if(botToggleEl){ botToggleEl.checked = botEnabled; botToggleEl.addEventListener('change', ()=>{ botEnabled = botToggleEl.checked; localStorage.setItem('bot-enabled', botEnabled ? '1' : '0'); }); }
+
+			function botReplyFor(text){
+				const t = (text||'').toLowerCase().trim();
+				if(!t) return null;
+				// simple keyword matching
+				if(/\b(hi|hello|hey)\b/.test(t)) return 'Hello!';
+				if(/how are you|how's it going|how r u|how r you/.test(t)) return "I'm a demo bot — I'm fine, thanks!";
+				if(/\b(bye|goodbye|see ya|see you)\b/.test(t)) return 'Goodbye!';
+				if(/\b(thanks|thank you)\b/.test(t)) return "You're welcome!";
+				if(/help|what can you do/.test(t)) return "I respond to simple greetings. Try 'hi', 'how are you', or 'bye'.";
+				return null;
+			}
+
+			function send(){ const text = textInput.value.trim(); if(!text) return; const msg = { type:'message', id:Math.random().toString(36).slice(2,9), clientId, username: nameInput.value||('User-'+clientId.slice(0,4)), text, ts:Date.now(), deliveredTo:[], botHandledBy: clientId }; history.push(msg); saveHistory(history); const statusEl = makeMsgEl(msg); sentElements.set(msg.id,{statusEl, deliveredSet:new Set()}); broadcast(msg); textInput.value=''; textInput.focus();
+				// schedule a local bot reply (sender handles bot reply to avoid duplicates)
+				try{
+					if(botEnabled){
+						const reply = botReplyFor(text);
+						if(reply){
+							const delay = 600 + Math.floor(Math.random()*800);
+							setTimeout(()=>{
+								const botMsg = { type:'message', id:Math.random().toString(36).slice(2,9), clientId:'bot', username:'AI Bot', text:reply, ts:Date.now(), deliveredTo:[] };
+								history.push(botMsg); if(history.length>maxHistory) history.shift(); saveHistory(history);
+								broadcast(botMsg);
+							}, delay);
+						}
+					}
+				}catch(e){/*ignore*/}
+			}
+
+			sendBtn.addEventListener('click', send);
+			textInput.addEventListener('keydown', (e)=>{ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); send(); } });
+
+			// cleanup stale peers periodically
+			setInterval(()=>{ const now=Date.now(); for(const [id,info] of peers){ if(now-info.lastSeen>presenceTimeout) peers.set(id,info); } renderPeers(); }, heartbeatInterval);
+
+			// expose for debugging
+			window.__chatV2 = {send, history, peers};
+		</script>
+	</body>
+</html>
